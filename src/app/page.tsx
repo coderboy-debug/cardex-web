@@ -899,7 +899,7 @@ export default function HomePage() {
           <button
             type="button"
             onClick={() => setActiveTab('scan')}
-            className="flex -translate-y-3 items-center justify-center rounded-full bg-white p-3.5 text-black shadow-lg shadow-white/10"
+            className="flex items-center justify-center rounded-full bg-white p-3 text-black shadow-lg shadow-white/10"
             aria-label="Auto spotten"
           >
             <Camera className="h-6 w-6" />
