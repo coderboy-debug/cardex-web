@@ -22,6 +22,7 @@ export interface CarCard {
   image_url: string;
   likes_count: number;
   status: CardStatus;
+  is_private?: boolean;
   created_at: string;
 }
 

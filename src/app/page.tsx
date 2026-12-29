@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import {
   Camera,
   Compass,
@@ -102,8 +102,10 @@ export default function HomePage() {
   const [authLoading, setAuthLoading] = useState(false);
 
   // Scan State
+  const cameraInputRef = useRef<HTMLInputElement>(null);
   const [imagePreview, setImagePreview] = useState<string>('');
   const [locationInput, setLocationInput] = useState('');
+  const [isPrivate, setIsPrivate] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [scanError, setScanError] = useState('');
   const [scanSuccess, setScanSuccess] = useState('');
@@ -198,8 +200,23 @@ export default function HomePage() {
 
     fetchCards();
     fetchProfiles();
+
+    // Auto-Refresh alle 15 Sekunden & wenn die App wieder in den Vordergrund kommt
+    const interval = setInterval(() => {
+      fetchCards();
+    }, 15000);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        fetchCards();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
     return () => {
       clearTimeout(timer);
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
       listener.subscription.unsubscribe();
     };
   }, [fetchCards, fetchProfiles, syncProfile]);
@@ -285,11 +302,12 @@ export default function HomePage() {
       const { error: insertError } = await supabase.from('car_cards').insert({
         user_id: user.id,
         spotter_name: displayName,
-        brand: 'Wird überprüft',
-        model: 'Neuer Spot',
+        brand: isPrivate ? 'Mein Auto' : 'Wird überprüft',
+        model: isPrivate ? 'Privater Spot' : 'Neuer Spot',
         location: locationInput.trim() || null,
         rarity: 'Common',
-        status: 'pending',
+        status: isPrivate ? 'approved' : 'pending',
+        is_private: isPrivate,
         image_url: publicUrlData.publicUrl,
       });
 
@@ -298,7 +316,11 @@ export default function HomePage() {
       } else {
         setImagePreview('');
         setLocationInput('');
-        setScanSuccess('Auto ausgeschnitten & hochgeladen! Status: Wird vom Admin überprüft.');
+        setScanSuccess(
+          isPrivate
+            ? 'Privat in deiner Garage gespeichert!'
+            : 'Auto ausgeschnitten & hochgeladen! Status: Wird vom Admin überprüft.'
+        );
         await fetchCards();
       }
     } catch {
@@ -413,7 +435,7 @@ export default function HomePage() {
     );
   }
 
-  const approvedCards = cards.filter((c) => c.status === 'approved');
+  const approvedCards = cards.filter((c) => c.status === 'approved' && !c.is_private);
   const myCards = cards.filter((c) => c.user_id === user?.id);
   const pendingCards = cards.filter((c) => c.status === 'pending');
 
@@ -625,8 +647,29 @@ export default function HomePage() {
                         placeholder="Location / Ort (z.B. München, Nürburgring)"
                         value={locationInput}
                         onChange={(e) => setLocationInput(e.target.value)}
-                        className="w-full rounded-xl border border-zinc-800 bg-zinc-950 py-2.5 pl-10 pr-3.5 text-sm text-white outline-none focus:border-white"
+                        className="w-full rounded-xl border border-zinc-800 bg-zinc-950 py-2.5 pl-10 pr-3.5 text-sm text-white outline-none transition-colors duration-200 focus:border-white"
                       />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 rounded-xl border border-zinc-800 bg-zinc-950 p-1">
+                      <button
+                        type="button"
+                        onClick={() => setIsPrivate(false)}
+                        className={`rounded-lg py-2 text-xs font-bold transition-all duration-200 ${
+                          !isPrivate ? 'bg-white text-black' : 'text-zinc-400'
+                        }`}
+                      >
+                        Öffentlich
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsPrivate(true)}
+                        className={`rounded-lg py-2 text-xs font-bold transition-all duration-200 ${
+                          isPrivate ? 'bg-white text-black' : 'text-zinc-400'
+                        }`}
+                      >
+                        Privat (nur Garage)
+                      </button>
                     </div>
 
                     <button
@@ -896,10 +939,26 @@ export default function HomePage() {
         </button>
 
         <div className="flex justify-center">
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={(e) => {
+              setActiveTab('scan');
+              handleFileChange(e);
+            }}
+            className="hidden"
+          />
           <button
             type="button"
-            onClick={() => setActiveTab('scan')}
-            className="flex items-center justify-center rounded-full bg-white p-3 text-black shadow-lg shadow-white/10"
+            onClick={() => {
+              setActiveTab('scan');
+              if (user && !myProfile?.banned) {
+                cameraInputRef.current?.click();
+              }
+            }}
+            className="flex items-center justify-center rounded-full bg-white p-3 text-black shadow-lg shadow-white/10 transition-transform duration-200 active:scale-90"
             aria-label="Auto spotten"
           >
             <Camera className="h-6 w-6" />

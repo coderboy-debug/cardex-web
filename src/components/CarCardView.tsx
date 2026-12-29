@@ -57,13 +57,18 @@ export function CarCardView({ card, isOwner, onDelete }: CarCardViewProps) {
           {card.rarity}
         </span>
 
-        {/* Status Badge (für pending / rejected) */}
-        {card.status === 'pending' && (
+        {/* Status Badge (für pending / rejected / privat) */}
+        {card.is_private && (
+          <span className="absolute left-3 top-10 rounded-full border border-zinc-600 bg-black/90 px-2.5 py-0.5 text-[11px] font-bold text-zinc-200">
+            Privat
+          </span>
+        )}
+        {!card.is_private && card.status === 'pending' && (
           <span className="absolute left-3 top-10 rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-black">
             Wird überprüft
           </span>
         )}
-        {card.status === 'rejected' && (
+        {!card.is_private && card.status === 'rejected' && (
           <span className="absolute left-3 top-10 rounded-full border border-zinc-600 bg-black/90 px-2.5 py-0.5 text-[11px] font-bold text-zinc-300">
             Abgelehnt
           </span>
