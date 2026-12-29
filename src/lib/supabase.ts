@@ -16,6 +16,7 @@ export interface CarCard {
   model: string;
   year: string | null;
   body_type: string | null;
+  location: string | null;
   rarity: Rarity;
   fun_fact: string | null;
   image_url: string;
@@ -24,6 +25,14 @@ export interface CarCard {
   created_at: string;
 }
 
-export function isAdminUser(email?: string | null): boolean {
+export interface UserProfile {
+  id: string;
+  spotter_name: string;
+  role: 'user' | 'admin';
+  banned: boolean;
+  created_at: string;
+}
+
+export function isSuperAdmin(email?: string | null): boolean {
   return email?.toLowerCase() === 'elias@cardex.app';
 }

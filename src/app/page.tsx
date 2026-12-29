@@ -12,8 +12,20 @@ import {
   ShieldCheck,
   Check,
   X,
+  Share,
+  PlusSquare,
+  MapPin,
+  Ban,
+  Shield,
+  ShieldOff,
 } from 'lucide-react';
-import { supabase, isAdminUser, type CarCard, type Rarity } from '@/lib/supabase';
+import {
+  supabase,
+  isSuperAdmin,
+  type CarCard,
+  type Rarity,
+  type UserProfile,
+} from '@/lib/supabase';
 import { CarCardView } from '@/components/CarCardView';
 import type { User as SupabaseUser } from '@supabase/supabase-js';
 
@@ -41,10 +53,10 @@ async function detectAndCropCar(dataUrl: string): Promise<Blob> {
       .sort((a, b) => b.score - a.score)[0];
 
     if (vehicle) {
-      cropBox = vehicle.bbox; // [x, y, width, height] in Pixeln
+      cropBox = vehicle.bbox;
     }
   } catch {
-    // Fallback: Originalbild verwenden, falls Modell nicht geladen werden konnte
+    // Fallback: Originalbild
   }
 
   const canvas = document.createElement('canvas');
@@ -72,8 +84,12 @@ async function detectAndCropCar(dataUrl: string): Promise<Blob> {
 }
 
 export default function HomePage() {
+  const [showSplash, setShowSplash] = useState(true);
+  const [isStandalone, setIsStandalone] = useState(true);
   const [activeTab, setActiveTab] = useState<Tab>('explore');
   const [user, setUser] = useState<SupabaseUser | null>(null);
+  const [myProfile, setMyProfile] = useState<UserProfile | null>(null);
+  const [allProfiles, setAllProfiles] = useState<UserProfile[]>([]);
   const [cards, setCards] = useState<CarCard[]>([]);
   const [loadingCards, setLoadingCards] = useState(true);
   const [rarityFilter, setRarityFilter] = useState<Rarity | 'All'>('All');
@@ -84,15 +100,16 @@ export default function HomePage() {
   const [spotterName, setSpotterName] = useState('');
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
-  const [showPwaHint, setShowPwaHint] = useState(true);
 
   // Scan State
   const [imagePreview, setImagePreview] = useState<string>('');
+  const [locationInput, setLocationInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [scanError, setScanError] = useState('');
   const [scanSuccess, setScanSuccess] = useState('');
 
-  // Admin Edit State (pro Card-ID)
+  // Admin Sub-Tab & Edit State
+  const [adminSubTab, setAdminSubTab] = useState<'cars' | 'users'>('cars');
   const [adminEdits, setAdminEdits] = useState<
     Record<
       string,
@@ -100,7 +117,41 @@ export default function HomePage() {
     >
   >({});
 
-  const isAdmin = isAdminUser(user?.email);
+  const superAdmin = isSuperAdmin(user?.email);
+  const isAdmin = superAdmin || myProfile?.role === 'admin';
+
+  const syncProfile = useCallback(async (currentUser: SupabaseUser | null) => {
+    if (!currentUser) {
+      setMyProfile(null);
+      return;
+    }
+    const name =
+      (currentUser.user_metadata?.spotter_name as string) ||
+      currentUser.email?.split('@')[0] ||
+      'Spotter';
+
+    const { data: existing } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', currentUser.id)
+      .single();
+
+    if (existing) {
+      setMyProfile(existing as UserProfile);
+    } else {
+      const { data: inserted } = await supabase
+        .from('profiles')
+        .insert({
+          id: currentUser.id,
+          spotter_name: name,
+          role: isSuperAdmin(currentUser.email) ? 'admin' : 'user',
+          banned: false,
+        })
+        .select()
+        .single();
+      if (inserted) setMyProfile(inserted as UserProfile);
+    }
+  }, []);
 
   const fetchCards = useCallback(async () => {
     setLoadingCards(true);
@@ -115,22 +166,43 @@ export default function HomePage() {
     setLoadingCards(false);
   }, []);
 
+  const fetchProfiles = useCallback(async () => {
+    const { data } = await supabase
+      .from('profiles')
+      .select('*')
+      .order('created_at', { ascending: false });
+    if (data) setAllProfiles(data as UserProfile[]);
+  }, []);
+
   useEffect(() => {
-    if (typeof window !== 'undefined' && window.matchMedia('(display-mode: standalone)').matches) {
-      setShowPwaHint(false);
+    const timer = setTimeout(() => setShowSplash(false), 900);
+
+    if (typeof window !== 'undefined') {
+      const standalone =
+        window.matchMedia('(display-mode: standalone)').matches ||
+        (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+      setIsStandalone(standalone);
     }
 
     supabase.auth.getUser().then(({ data }) => {
-      setUser(data.user ?? null);
+      const u = data.user ?? null;
+      setUser(u);
+      syncProfile(u);
     });
 
     const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
-      setUser(session?.user ?? null);
+      const u = session?.user ?? null;
+      setUser(u);
+      syncProfile(u);
     });
 
     fetchCards();
-    return () => listener.subscription.unsubscribe();
-  }, [fetchCards]);
+    fetchProfiles();
+    return () => {
+      clearTimeout(timer);
+      listener.subscription.unsubscribe();
+    };
+  }, [fetchCards, fetchProfiles, syncProfile]);
 
   async function handleAuth(e: React.FormEvent) {
     e.preventDefault();
@@ -183,16 +255,13 @@ export default function HomePage() {
   }
 
   async function handleCropAndSubmit() {
-    if (!user || !imagePreview) return;
+    if (!user || !imagePreview || myProfile?.banned) return;
     setSubmitting(true);
     setScanError('');
     setScanSuccess('');
 
     try {
-      // 1. Open-Source TensorFlow.js KI erkennt das Auto & schneidet es zu
       const croppedBlob = await detectAndCropCar(imagePreview);
-
-      // 2. Zugeschnittenes Bild in Supabase Storage hochladen
       const filePath = `${user.id}/${Date.now()}.jpg`;
       const { error: uploadError } = await supabase.storage
         .from('car-images')
@@ -213,12 +282,12 @@ export default function HomePage() {
         user.email?.split('@')[0] ||
         'Spotter';
 
-      // 3. Mit Status "pending" (Wird überprüft) speichern
       const { error: insertError } = await supabase.from('car_cards').insert({
         user_id: user.id,
         spotter_name: displayName,
         brand: 'Wird überprüft',
         model: 'Neuer Spot',
+        location: locationInput.trim() || null,
         rarity: 'Common',
         status: 'pending',
         image_url: publicUrlData.publicUrl,
@@ -228,6 +297,7 @@ export default function HomePage() {
         setScanError(`Speicher-Fehler: ${insertError.message}`);
       } else {
         setImagePreview('');
+        setLocationInput('');
         setScanSuccess('Auto ausgeschnitten & hochgeladen! Status: Wird vom Admin überprüft.');
         await fetchCards();
       }
@@ -280,6 +350,69 @@ export default function HomePage() {
     }
   }
 
+  async function handleToggleBan(profile: UserProfile) {
+    if (!superAdmin || profile.id === user?.id) return;
+    await supabase
+      .from('profiles')
+      .update({ banned: !profile.banned })
+      .eq('id', profile.id);
+    await fetchProfiles();
+  }
+
+  async function handleToggleAdmin(profile: UserProfile) {
+    if (!superAdmin || profile.id === user?.id) return;
+    const newRole = profile.role === 'admin' ? 'user' : 'admin';
+    await supabase.from('profiles').update({ role: newRole }).eq('id', profile.id);
+    await fetchProfiles();
+  }
+
+  // 1. Loading-Animation beim Öffnen
+  if (showSplash) {
+    return (
+      <div className="flex min-h-dvh flex-col items-center justify-center bg-black text-white">
+        <div className="flex h-16 w-16 animate-pulse items-center justify-center rounded-2xl bg-white text-3xl font-black text-black">
+          C
+        </div>
+        <p className="mt-4 text-sm font-bold tracking-widest uppercase text-zinc-400">
+          CarDex
+        </p>
+        <div className="mt-4 h-1 w-32 overflow-hidden rounded-full bg-zinc-900">
+          <div className="h-full w-1/2 animate-[pulse_0.8s_ease-in-out_infinite] rounded-full bg-white" />
+        </div>
+      </div>
+    );
+  }
+
+  // 2. PWA-Gate: Im normalen Browser Hinweis anzeigen
+  if (!isStandalone) {
+    return (
+      <div className="mx-auto flex min-h-dvh max-w-md flex-col items-center justify-center bg-black px-6 text-center text-white">
+        <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-white text-3xl font-black text-black">
+          C
+        </div>
+        <h1 className="mt-5 text-2xl font-bold">CarDex Web-App</h1>
+        <p className="mt-2 text-sm leading-relaxed text-zinc-400">
+          Diese App funktioniert nur als installierte Web-App auf deinem Home-Bildschirm.
+        </p>
+
+        <div className="mt-6 w-full space-y-3 rounded-2xl border border-zinc-800 bg-zinc-950 p-5 text-left text-sm">
+          <div className="flex items-center gap-3">
+            <Share className="h-5 w-5 shrink-0 text-white" />
+            <span>
+              1. Tippe unten in Safari auf <strong>Teilen</strong>
+            </span>
+          </div>
+          <div className="flex items-center gap-3">
+            <PlusSquare className="h-5 w-5 shrink-0 text-white" />
+            <span>
+              2. Wähle <strong>Zum Home-Bildschirm</strong> &amp; tippe auf <strong>Hinzufügen</strong>
+            </span>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const approvedCards = cards.filter((c) => c.status === 'approved');
   const myCards = cards.filter((c) => c.user_id === user?.id);
   const pendingCards = cards.filter((c) => c.status === 'pending');
@@ -289,9 +422,9 @@ export default function HomePage() {
   );
 
   return (
-    <div className="mx-auto flex min-h-dvh max-w-md flex-col bg-black pb-24 text-white">
-      {/* Header */}
-      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-zinc-800 bg-black/90 px-4 py-3.5 backdrop-blur-lg">
+    <div className="mx-auto flex min-h-dvh max-w-md flex-col bg-black pb-28 text-white">
+      {/* Header (solide schwarz + Safe-Area für iPhone, kein Verschwimmen) */}
+      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-zinc-800 bg-black px-4 pb-3.5 pt-[max(0.875rem,env(safe-area-inset-top))]">
         <div className="flex items-center gap-2">
           <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-white text-sm font-black text-black">
             C
@@ -299,7 +432,7 @@ export default function HomePage() {
           <h1 className="text-lg font-bold tracking-tight text-white">CarDex</h1>
           {isAdmin && (
             <span className="rounded-full border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[10px] font-bold text-white">
-              ADMIN
+              {superAdmin ? 'SUPER-ADMIN' : 'ADMIN'}
             </span>
           )}
         </div>
@@ -326,23 +459,9 @@ export default function HomePage() {
 
       {/* Main Content */}
       <main className="flex-1 px-4 pt-4">
-        {user && showPwaHint && (
-          <div className="mb-4 flex items-start justify-between gap-3 rounded-2xl border border-zinc-800 bg-zinc-950 p-3.5 text-xs text-zinc-300">
-            <div>
-              <p className="font-bold text-white">Als iPhone-App nutzen</p>
-              <p className="mt-0.5 leading-relaxed text-zinc-400">
-                Tippe in Safari auf <strong>Teilen</strong> (Quadrat mit Pfeil) und dann auf{' '}
-                <strong>Zum Home-Bildschirm</strong>, um CarDex als Vollbild-App zu öffnen.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowPwaHint(false)}
-              className="shrink-0 rounded-lg px-2 py-1 text-zinc-400 hover:bg-zinc-900 hover:text-white"
-              aria-label="Hinweis schließen"
-            >
-              ✕
-            </button>
+        {myProfile?.banned && (
+          <div className="mb-4 rounded-2xl border border-zinc-700 bg-zinc-950 p-4 text-center text-xs text-zinc-300">
+            Dein Account wurde vom Admin gesperrt. Du kannst keine neuen Autos einreichen.
           </div>
         )}
 
@@ -463,6 +582,10 @@ export default function HomePage() {
                   Zum Login
                 </button>
               </div>
+            ) : myProfile?.banned ? (
+              <div className="rounded-2xl border border-zinc-800 bg-zinc-950 p-5 text-center text-sm text-zinc-400">
+                Du bist gebannt und kannst keine Autos einreichen.
+              </div>
             ) : (
               <>
                 <label className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-zinc-700 bg-zinc-950 p-6 text-center transition hover:border-white">
@@ -494,21 +617,34 @@ export default function HomePage() {
                 </label>
 
                 {imagePreview && (
-                  <button
-                    type="button"
-                    onClick={handleCropAndSubmit}
-                    disabled={submitting}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-white py-3 text-sm font-bold text-black disabled:opacity-50"
-                  >
-                    {submitting ? (
-                      <>
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                        KI schneidet Auto aus & lädt hoch...
-                      </>
-                    ) : (
-                      'Auto ausschneiden & einreichen'
-                    )}
-                  </button>
+                  <div className="space-y-3">
+                    <div className="relative">
+                      <MapPin className="absolute left-3.5 top-3 h-4 w-4 text-zinc-400" />
+                      <input
+                        type="text"
+                        placeholder="Location / Ort (z.B. München, Nürburgring)"
+                        value={locationInput}
+                        onChange={(e) => setLocationInput(e.target.value)}
+                        className="w-full rounded-xl border border-zinc-800 bg-zinc-950 py-2.5 pl-10 pr-3.5 text-sm text-white outline-none focus:border-white"
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleCropAndSubmit}
+                      disabled={submitting}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-white py-3 text-sm font-bold text-black disabled:opacity-50"
+                    >
+                      {submitting ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          KI schneidet Auto aus & lädt hoch...
+                        </>
+                      ) : (
+                        'Auto ausschneiden & einreichen'
+                      )}
+                    </button>
+                  </div>
                 )}
 
                 {scanError && (
@@ -526,111 +662,213 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* ADMIN PANEL (nur für Elias) */}
+        {/* ADMIN PANEL */}
         {activeTab === 'admin' && isAdmin && (
           <div className="space-y-4">
-            <h2 className="text-base font-bold text-white">
-              Admin-Prüfung ({pendingCards.length} offen)
-            </h2>
-
-            {pendingCards.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-zinc-800 p-8 text-center">
-                <p className="text-sm text-zinc-400">Keine offenen Einsendungen.</p>
+            {superAdmin && (
+              <div className="grid grid-cols-2 gap-2 rounded-xl border border-zinc-800 bg-zinc-950 p-1">
+                <button
+                  type="button"
+                  onClick={() => setAdminSubTab('cars')}
+                  className={`rounded-lg py-2 text-xs font-bold ${
+                    adminSubTab === 'cars' ? 'bg-white text-black' : 'text-zinc-400'
+                  }`}
+                >
+                  Einsendungen ({pendingCards.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAdminSubTab('users')}
+                  className={`rounded-lg py-2 text-xs font-bold ${
+                    adminSubTab === 'users' ? 'bg-white text-black' : 'text-zinc-400'
+                  }`}
+                >
+                  Nutzer ({allProfiles.length})
+                </button>
               </div>
+            )}
+
+            {adminSubTab === 'cars' || !superAdmin ? (
+              <>
+                <h2 className="text-base font-bold text-white">
+                  Admin-Prüfung ({pendingCards.length} offen)
+                </h2>
+
+                {pendingCards.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-zinc-800 p-8 text-center">
+                    <p className="text-sm text-zinc-400">Keine offenen Einsendungen.</p>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {pendingCards.map((card) => {
+                      const edit = adminEdits[card.id] ?? {
+                        brand: '',
+                        model: '',
+                        year: '',
+                        bodyType: '',
+                        rarity: 'Common' as Rarity,
+                        funFact: '',
+                      };
+                      return (
+                        <div
+                          key={card.id}
+                          className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-950 p-4"
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={card.image_url}
+                            alt="Eingereichtes Auto"
+                            className="aspect-[4/3] w-full rounded-xl object-cover"
+                          />
+                          <div className="flex items-center justify-between text-xs text-zinc-400">
+                            <span>
+                              Von <strong>@{card.spotter_name}</strong>
+                            </span>
+                            {card.location && (
+                              <span className="inline-flex items-center gap-1">
+                                <MapPin className="h-3 w-3" />
+                                {card.location}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            <input
+                              type="text"
+                              placeholder="Marke (z.B. Porsche)"
+                              value={edit.brand}
+                              onChange={(e) => updateAdminField(card.id, 'brand', e.target.value)}
+                              className="rounded-xl border border-zinc-800 bg-black px-3 py-2 text-xs text-white outline-none focus:border-white"
+                            />
+                            <input
+                              type="text"
+                              placeholder="Modell (z.B. 911 GT3)"
+                              value={edit.model}
+                              onChange={(e) => updateAdminField(card.id, 'model', e.target.value)}
+                              className="rounded-xl border border-zinc-800 bg-black px-3 py-2 text-xs text-white outline-none focus:border-white"
+                            />
+                            <input
+                              type="text"
+                              placeholder="Baujahr"
+                              value={edit.year}
+                              onChange={(e) => updateAdminField(card.id, 'year', e.target.value)}
+                              className="rounded-xl border border-zinc-800 bg-black px-3 py-2 text-xs text-white outline-none focus:border-white"
+                            />
+                            <input
+                              type="text"
+                              placeholder="Karosserie"
+                              value={edit.bodyType}
+                              onChange={(e) =>
+                                updateAdminField(card.id, 'bodyType', e.target.value)
+                              }
+                              className="rounded-xl border border-zinc-800 bg-black px-3 py-2 text-xs text-white outline-none focus:border-white"
+                            />
+                          </div>
+
+                          <select
+                            value={edit.rarity}
+                            onChange={(e) => updateAdminField(card.id, 'rarity', e.target.value)}
+                            className="w-full rounded-xl border border-zinc-800 bg-black px-3 py-2 text-xs text-white outline-none focus:border-white"
+                          >
+                            <option value="Common">Common</option>
+                            <option value="Rare">Rare</option>
+                            <option value="Epic">Epic</option>
+                            <option value="Legendary">Legendary</option>
+                          </select>
+
+                          <textarea
+                            rows={2}
+                            placeholder="Fun Fact / Beschreibung"
+                            value={edit.funFact}
+                            onChange={(e) => updateAdminField(card.id, 'funFact', e.target.value)}
+                            className="w-full rounded-xl border border-zinc-800 bg-black px-3 py-2 text-xs text-white outline-none focus:border-white"
+                          />
+
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleAdminDecision(card.id, 'approved')}
+                              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-white py-2.5 text-xs font-bold text-black"
+                            >
+                              <Check className="h-4 w-4" />
+                              Approven
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleAdminDecision(card.id, 'rejected')}
+                              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-black py-2.5 text-xs font-bold text-zinc-300"
+                            >
+                              <X className="h-4 w-4" />
+                              Ablehnen
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
             ) : (
-              <div className="space-y-4">
-                {pendingCards.map((card) => {
-                  const edit = adminEdits[card.id] ?? {
-                    brand: '',
-                    model: '',
-                    year: '',
-                    bodyType: '',
-                    rarity: 'Common' as Rarity,
-                    funFact: '',
-                  };
+              <div className="space-y-3">
+                <h2 className="text-base font-bold text-white">Nutzer-Verwaltung</h2>
+                {allProfiles.map((p) => {
+                  const isSelf = p.id === user?.id;
                   return (
                     <div
-                      key={card.id}
-                      className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-950 p-4"
+                      key={p.id}
+                      className="flex items-center justify-between rounded-2xl border border-zinc-800 bg-zinc-950 p-3.5"
                     >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={card.image_url}
-                        alt="Eingereichtes Auto"
-                        className="aspect-[4/3] w-full rounded-xl object-cover"
-                      />
-                      <p className="text-xs text-zinc-400">
-                        Eingereicht von <strong>@{card.spotter_name}</strong>
-                      </p>
-
-                      <div className="grid grid-cols-2 gap-2">
-                        <input
-                          type="text"
-                          placeholder="Marke (z.B. Porsche)"
-                          value={edit.brand}
-                          onChange={(e) => updateAdminField(card.id, 'brand', e.target.value)}
-                          className="rounded-xl border border-zinc-800 bg-black px-3 py-2 text-xs text-white outline-none focus:border-white"
-                        />
-                        <input
-                          type="text"
-                          placeholder="Modell (z.B. 911 GT3)"
-                          value={edit.model}
-                          onChange={(e) => updateAdminField(card.id, 'model', e.target.value)}
-                          className="rounded-xl border border-zinc-800 bg-black px-3 py-2 text-xs text-white outline-none focus:border-white"
-                        />
-                        <input
-                          type="text"
-                          placeholder="Baujahr"
-                          value={edit.year}
-                          onChange={(e) => updateAdminField(card.id, 'year', e.target.value)}
-                          className="rounded-xl border border-zinc-800 bg-black px-3 py-2 text-xs text-white outline-none focus:border-white"
-                        />
-                        <input
-                          type="text"
-                          placeholder="Karosserie"
-                          value={edit.bodyType}
-                          onChange={(e) => updateAdminField(card.id, 'bodyType', e.target.value)}
-                          className="rounded-xl border border-zinc-800 bg-black px-3 py-2 text-xs text-white outline-none focus:border-white"
-                        />
+                      <div>
+                        <p className="text-sm font-bold text-white">
+                          @{p.spotter_name}{' '}
+                          {isSelf && <span className="text-xs text-zinc-400">(Du)</span>}
+                        </p>
+                        <p className="text-[11px] text-zinc-400">
+                          Rolle: {p.role === 'admin' ? 'Admin' : 'User'}
+                          {p.banned ? ' · GEBANNT' : ''}
+                        </p>
                       </div>
 
-                      <select
-                        value={edit.rarity}
-                        onChange={(e) => updateAdminField(card.id, 'rarity', e.target.value)}
-                        className="w-full rounded-xl border border-zinc-800 bg-black px-3 py-2 text-xs text-white outline-none focus:border-white"
-                      >
-                        <option value="Common">Common</option>
-                        <option value="Rare">Rare</option>
-                        <option value="Epic">Epic</option>
-                        <option value="Legendary">Legendary</option>
-                      </select>
+                      {!isSelf && (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleAdmin(p)}
+                            title={p.role === 'admin' ? 'Ent-adminen' : 'Zum Admin machen'}
+                            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold ${
+                              p.role === 'admin'
+                                ? 'border border-zinc-700 bg-black text-zinc-300'
+                                : 'bg-white text-black'
+                            }`}
+                          >
+                            {p.role === 'admin' ? (
+                              <>
+                                <ShieldOff className="h-3.5 w-3.5" />
+                                Ent-adminen
+                              </>
+                            ) : (
+                              <>
+                                <Shield className="h-3.5 w-3.5" />
+                                Admin
+                              </>
+                            )}
+                          </button>
 
-                      <textarea
-                        rows={2}
-                        placeholder="Fun Fact / Beschreibung"
-                        value={edit.funFact}
-                        onChange={(e) => updateAdminField(card.id, 'funFact', e.target.value)}
-                        className="w-full rounded-xl border border-zinc-800 bg-black px-3 py-2 text-xs text-white outline-none focus:border-white"
-                      />
-
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleAdminDecision(card.id, 'approved')}
-                          className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-white py-2.5 text-xs font-bold text-black"
-                        >
-                          <Check className="h-4 w-4" />
-                          Approven
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleAdminDecision(card.id, 'rejected')}
-                          className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-black py-2.5 text-xs font-bold text-zinc-300"
-                        >
-                          <X className="h-4 w-4" />
-                          Ablehnen
-                        </button>
-                      </div>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleBan(p)}
+                            title={p.banned ? 'Entbannen' : 'Bannen'}
+                            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold ${
+                              p.banned
+                                ? 'bg-white text-black'
+                                : 'border border-zinc-700 bg-black text-zinc-300'
+                            }`}
+                          >
+                            <Ban className="h-3.5 w-3.5" />
+                            {p.banned ? 'Entbannen' : 'Bannen'}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -640,33 +878,39 @@ export default function HomePage() {
         )}
       </main>
 
-      {/* Bottom Navigation (iPhone App-Stil, Schwarz-Weiß) */}
-      <nav className="fixed bottom-0 left-1/2 z-40 flex w-full max-w-md -translate-x-1/2 items-center justify-around border-t border-zinc-800 bg-black/95 px-4 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] backdrop-blur-lg">
+      {/* Bottom Navigation (exaktes Grid, damit der Kamera-Button immer mittig ist) */}
+      <nav
+        className={`fixed bottom-0 left-1/2 z-40 grid w-full max-w-md -translate-x-1/2 items-center border-t border-zinc-800 bg-black px-2 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] ${
+          isAdmin ? 'grid-cols-4' : 'grid-cols-3'
+        }`}
+      >
         <button
           type="button"
           onClick={() => setActiveTab('explore')}
-          className={`flex flex-col items-center gap-1 text-xs ${
-            activeTab === 'explore' ? 'text-white font-semibold' : 'text-zinc-500'
+          className={`flex flex-col items-center justify-center gap-1 text-xs ${
+            activeTab === 'explore' ? 'font-semibold text-white' : 'text-zinc-500'
           }`}
         >
           <Compass className="h-5 w-5" />
           Entdecken
         </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('scan')}
-          className="flex -translate-y-3 flex-col items-center justify-center rounded-full bg-white p-3.5 text-black shadow-lg shadow-white/10"
-          aria-label="Auto spotten"
-        >
-          <Camera className="h-6 w-6" />
-        </button>
+        <div className="flex justify-center">
+          <button
+            type="button"
+            onClick={() => setActiveTab('scan')}
+            className="flex -translate-y-3 items-center justify-center rounded-full bg-white p-3.5 text-black shadow-lg shadow-white/10"
+            aria-label="Auto spotten"
+          >
+            <Camera className="h-6 w-6" />
+          </button>
+        </div>
 
         <button
           type="button"
           onClick={() => setActiveTab('garage')}
-          className={`flex flex-col items-center gap-1 text-xs ${
-            activeTab === 'garage' ? 'text-white font-semibold' : 'text-zinc-500'
+          className={`flex flex-col items-center justify-center gap-1 text-xs ${
+            activeTab === 'garage' ? 'font-semibold text-white' : 'text-zinc-500'
           }`}
         >
           <Warehouse className="h-5 w-5" />
@@ -677,14 +921,14 @@ export default function HomePage() {
           <button
             type="button"
             onClick={() => setActiveTab('admin')}
-            className={`relative flex flex-col items-center gap-1 text-xs ${
-              activeTab === 'admin' ? 'text-white font-semibold' : 'text-zinc-500'
+            className={`relative flex flex-col items-center justify-center gap-1 text-xs ${
+              activeTab === 'admin' ? 'font-semibold text-white' : 'text-zinc-500'
             }`}
           >
             <ShieldCheck className="h-5 w-5" />
             Admin
             {pendingCards.length > 0 && (
-              <span className="absolute -right-2 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-white px-1 text-[10px] font-bold text-black">
+              <span className="absolute right-3 top-0 flex h-4 min-w-4 items-center justify-center rounded-full bg-white px-1 text-[10px] font-bold text-black">
                 {pendingCards.length}
               </span>
             )}

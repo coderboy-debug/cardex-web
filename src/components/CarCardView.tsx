@@ -1,6 +1,6 @@
 'use client';
 
-import { Trash2, Sparkles, Calendar, Car } from 'lucide-react';
+import { Trash2, Sparkles, Calendar, Car, MapPin } from 'lucide-react';
 import type { CarCard, Rarity } from '@/lib/supabase';
 
 const RARITY_STYLES: Record<Rarity, { border: string; badge: string; glow: string }> = {
@@ -103,6 +103,12 @@ export function CarCardView({ card, isOwner, onDelete }: CarCardViewProps) {
             <span className="inline-flex items-center gap-1 rounded-md bg-zinc-900 px-2 py-0.5">
               <Car className="h-3 w-3 text-zinc-400" />
               {card.body_type}
+            </span>
+          )}
+          {card.location && (
+            <span className="inline-flex items-center gap-1 rounded-md bg-zinc-900 px-2 py-0.5">
+              <MapPin className="h-3 w-3 text-zinc-400" />
+              {card.location}
             </span>
           )}
         </div>
