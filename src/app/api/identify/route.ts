@@ -40,7 +40,7 @@ export async function POST(req: NextRequest) {
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
-        model: 'meta/llama-3.2-11b-vision-instruct',
+        model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
         messages: [
           {
             role: 'user',
