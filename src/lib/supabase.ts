@@ -6,6 +6,7 @@ const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 export const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
 export type Rarity = 'Common' | 'Rare' | 'Epic' | 'Legendary';
+export type CardStatus = 'pending' | 'approved' | 'rejected';
 
 export interface CarCard {
   id: string;
@@ -19,5 +20,10 @@ export interface CarCard {
   fun_fact: string | null;
   image_url: string;
   likes_count: number;
+  status: CardStatus;
   created_at: string;
+}
+
+export function isAdminUser(email?: string | null): boolean {
+  return email?.toLowerCase() === 'elias@cardex.app';
 }

@@ -1,12 +1,58 @@
 'use client';
 
 import { useEffect, useState, useCallback } from 'react';
-import { Camera, Compass, Warehouse, LogOut, Sparkles, Upload, Loader2, User } from 'lucide-react';
-import { supabase, type CarCard, type Rarity } from '@/lib/supabase';
+import {
+  Camera,
+  Compass,
+  Warehouse,
+  LogOut,
+  Upload,
+  Loader2,
+  User,
+  ShieldCheck,
+  Check,
+  X,
+} from 'lucide-react';
+import { supabase, isAdminUser, type CarCard, type Rarity } from '@/lib/supabase';
 import { CarCardView } from '@/components/CarCardView';
 import type { User as SupabaseUser } from '@supabase/supabase-js';
 
-type Tab = 'explore' | 'scan' | 'garage';
+type Tab = 'explore' | 'scan' | 'garage' | 'admin';
+
+async function cropImageToBbox(
+  dataUrl: string,
+  bbox: [number, number, number, number] | null
+): Promise<Blob> {
+  const img = new Image();
+  img.src = dataUrl;
+  await new Promise((resolve, reject) => {
+    img.onload = resolve;
+    img.onerror = reject;
+  });
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d')!;
+
+  if (!bbox) {
+    canvas.width = img.width;
+    canvas.height = img.height;
+    ctx.drawImage(img, 0, 0);
+  } else {
+    const [ymin, xmin, ymax, xmax] = bbox;
+    const sx = Math.max(0, (xmin / 1000) * img.width);
+    const sy = Math.max(0, (ymin / 1000) * img.height);
+    const sw = Math.max(50, ((xmax - xmin) / 1000) * img.width);
+    const sh = Math.max(50, ((ymax - ymin) / 1000) * img.height);
+
+    canvas.width = sw;
+    canvas.height = sh;
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+  }
+
+  return new Promise((resolve) => {
+    canvas.toBlob((blob) => resolve(blob!), 'image/jpeg', 0.9);
+  });
+}
 
 export default function HomePage() {
   const [activeTab, setActiveTab] = useState<Tab>('explore');
@@ -24,18 +70,20 @@ export default function HomePage() {
   const [showPwaHint, setShowPwaHint] = useState(true);
 
   // Scan State
-  const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string>('');
-  const [scanning, setScanning] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [scanError, setScanError] = useState('');
-  const [brand, setBrand] = useState('');
-  const [model, setModel] = useState('');
-  const [year, setYear] = useState('');
-  const [bodyType, setBodyType] = useState('');
-  const [rarity, setRarity] = useState<Rarity>('Common');
-  const [funFact, setFunFact] = useState('');
-  const [hasScanned, setHasScanned] = useState(false);
+  const [scanSuccess, setScanSuccess] = useState('');
+
+  // Admin Edit State (pro Card-ID)
+  const [adminEdits, setAdminEdits] = useState<
+    Record<
+      string,
+      { brand: string; model: string; year: string; bodyType: string; rarity: Rarity; funFact: string }
+    >
+  >({});
+
+  const isAdmin = isAdminUser(user?.email);
 
   const fetchCards = useCallback(async () => {
     setLoadingCards(true);
@@ -101,14 +149,14 @@ export default function HomePage() {
 
   async function handleLogout() {
     await supabase.auth.signOut();
+    if (activeTab === 'admin') setActiveTab('explore');
   }
 
   function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    setImageFile(file);
     setScanError('');
-    setHasScanned(false);
+    setScanSuccess('');
 
     const reader = new FileReader();
     reader.onload = () => {
@@ -117,53 +165,34 @@ export default function HomePage() {
     reader.readAsDataURL(file);
   }
 
-  async function handleIdentify() {
-    if (!imagePreview) return;
-    setScanning(true);
+  async function handleCropAndSubmit() {
+    if (!user || !imagePreview) return;
+    setSubmitting(true);
     setScanError('');
+    setScanSuccess('');
 
     try {
+      // 1. Auto-Bounding-Box über API erkennen
       const res = await fetch('/api/identify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ imageBase64: imagePreview }),
       });
       const data = await res.json();
-      if (!res.ok) {
-        setScanError(data.error || 'Erkennung fehlgeschlagen.');
-      } else {
-        setBrand(data.brand || '');
-        setModel(data.model || '');
-        setYear(data.year || '');
-        setBodyType(data.bodyType || '');
-        setRarity(data.rarity || 'Common');
-        setFunFact(data.funFact || '');
-        setHasScanned(true);
-      }
-    } catch {
-      setScanError('Netzwerkfehler bei der KI-Erkennung.');
-    } finally {
-      setScanning(false);
-    }
-  }
+      const bbox = data?.bbox ?? null;
 
-  async function handleSaveCard(e: React.FormEvent) {
-    e.preventDefault();
-    if (!user || !imageFile) return;
-    setSaving(true);
-    setScanError('');
+      // 2. Bild im Browser auf das Auto zuschneiden
+      const croppedBlob = await cropImageToBbox(imagePreview, bbox);
 
-    try {
-      const ext = imageFile.name.split('.').pop() || 'jpg';
-      const filePath = `${user.id}/${Date.now()}.${ext}`;
-
+      // 3. Zugeschnittenes Bild in Supabase Storage hochladen
+      const filePath = `${user.id}/${Date.now()}.jpg`;
       const { error: uploadError } = await supabase.storage
         .from('car-images')
-        .upload(filePath, imageFile);
+        .upload(filePath, croppedBlob, { contentType: 'image/jpeg' });
 
       if (uploadError) {
         setScanError(`Upload-Fehler: ${uploadError.message}`);
-        setSaving(false);
+        setSubmitting(false);
         return;
       }
 
@@ -176,34 +205,28 @@ export default function HomePage() {
         user.email?.split('@')[0] ||
         'Spotter';
 
+      // 4. Mit Status "pending" (Wird überprüft) speichern
       const { error: insertError } = await supabase.from('car_cards').insert({
         user_id: user.id,
         spotter_name: displayName,
-        brand: brand.trim(),
-        model: model.trim(),
-        year: year.trim() || null,
-        body_type: bodyType.trim() || null,
-        rarity,
-        fun_fact: funFact.trim() || null,
+        brand: 'Wird überprüft',
+        model: 'Neuer Spot',
+        rarity: 'Common',
+        status: 'pending',
         image_url: publicUrlData.publicUrl,
       });
 
       if (insertError) {
         setScanError(`Speicher-Fehler: ${insertError.message}`);
       } else {
-        setImageFile(null);
         setImagePreview('');
-        setHasScanned(false);
-        setBrand('');
-        setModel('');
-        setYear('');
-        setBodyType('');
-        setFunFact('');
+        setScanSuccess('Auto ausgeschnitten & hochgeladen! Status: Wird vom Admin überprüft.');
         await fetchCards();
-        setActiveTab('garage');
       }
+    } catch {
+      setScanError('Fehler beim Verarbeiten des Bildes.');
     } finally {
-      setSaving(false);
+      setSubmitting(false);
     }
   }
 
@@ -214,8 +237,46 @@ export default function HomePage() {
     }
   }
 
+  function updateAdminField(id: string, field: string, value: string) {
+    setAdminEdits((prev) => {
+      const current = prev[id] ?? {
+        brand: '',
+        model: '',
+        year: '',
+        bodyType: '',
+        rarity: 'Common' as Rarity,
+        funFact: '',
+      };
+      return { ...prev, [id]: { ...current, [field]: value } };
+    });
+  }
+
+  async function handleAdminDecision(id: string, decision: 'approved' | 'rejected') {
+    const edit = adminEdits[id];
+    const updatePayload =
+      decision === 'approved'
+        ? {
+            status: 'approved',
+            brand: edit?.brand?.trim() || 'Unbekannt',
+            model: edit?.model?.trim() || 'Modell',
+            year: edit?.year?.trim() || null,
+            body_type: edit?.bodyType?.trim() || null,
+            rarity: edit?.rarity || 'Common',
+            fun_fact: edit?.funFact?.trim() || null,
+          }
+        : { status: 'rejected' };
+
+    const { error } = await supabase.from('car_cards').update(updatePayload).eq('id', id);
+    if (!error) {
+      await fetchCards();
+    }
+  }
+
+  const approvedCards = cards.filter((c) => c.status === 'approved');
   const myCards = cards.filter((c) => c.user_id === user?.id);
-  const displayedCards = (activeTab === 'garage' ? myCards : cards).filter(
+  const pendingCards = cards.filter((c) => c.status === 'pending');
+
+  const displayedCards = (activeTab === 'garage' ? myCards : approvedCards).filter(
     (c) => rarityFilter === 'All' || c.rarity === rarityFilter
   );
 
@@ -228,6 +289,11 @@ export default function HomePage() {
             C
           </span>
           <h1 className="text-lg font-bold tracking-tight text-white">CarDex</h1>
+          {isAdmin && (
+            <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-400">
+              ADMIN
+            </span>
+          )}
         </div>
         {user ? (
           <button
@@ -281,14 +347,14 @@ export default function HomePage() {
                   {authMode === 'login' ? 'Anmelden' : 'Account erstellen'}
                 </h2>
                 <p className="mt-1 text-xs text-zinc-400">
-                  Melde dich an, um deine gespotteten Autos in deiner Garage zu speichern.
+                  Melde dich mit deinem Spotter-Namen an, um Autos zu spotten.
                 </p>
 
                 <form onSubmit={handleAuth} className="mt-4 space-y-3">
                   <input
                     type="text"
                     required
-                    placeholder="Spotter-Name (z.B. max_cars)"
+                    placeholder="Spotter-Name (z.B. Elias)"
                     value={spotterName}
                     onChange={(e) => setSpotterName(e.target.value)}
                     className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white outline-none focus:border-amber-500"
@@ -351,7 +417,7 @@ export default function HomePage() {
                 ) : displayedCards.length === 0 ? (
                   <div className="rounded-2xl border border-dashed border-zinc-800 p-8 text-center">
                     <p className="text-sm text-zinc-400">
-                      Noch keine Autos vorhanden. Spotte jetzt das erste Auto!
+                      Noch keine freigegebenen Autos vorhanden.
                     </p>
                   </div>
                 ) : (
@@ -360,7 +426,7 @@ export default function HomePage() {
                       <CarCardView
                         key={card.id}
                         card={card}
-                        isOwner={user?.id === card.user_id}
+                        isOwner={user?.id === card.user_id || isAdmin}
                         onDelete={handleDeleteCard}
                       />
                     ))}
@@ -379,7 +445,7 @@ export default function HomePage() {
             {!user ? (
               <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 text-center">
                 <p className="text-sm text-zinc-300">
-                  Bitte melde dich zuerst an, um Autos zu spotten und zu speichern.
+                  Bitte melde dich zuerst an, um Autos zu spotten.
                 </p>
                 <button
                   type="button"
@@ -406,7 +472,7 @@ export default function HomePage() {
                         Foto aufnehmen oder auswählen
                       </span>
                       <span className="mt-1 text-xs text-zinc-400">
-                        Kamera oder Galerie (iPhone / Android / PC)
+                        Das Auto wird automatisch erkannt & ausgeschnitten
                       </span>
                     </>
                   )}
@@ -419,23 +485,20 @@ export default function HomePage() {
                   />
                 </label>
 
-                {imagePreview && !hasScanned && (
+                {imagePreview && (
                   <button
                     type="button"
-                    onClick={handleIdentify}
-                    disabled={scanning}
+                    onClick={handleCropAndSubmit}
+                    disabled={submitting}
                     className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 py-3 text-sm font-bold text-zinc-950 disabled:opacity-50"
                   >
-                    {scanning ? (
+                    {submitting ? (
                       <>
                         <Loader2 className="h-4 w-4 animate-spin" />
-                        NVIDIA KI erkennt Auto...
+                        Auto wird ausgeschnitten & hochgeladen...
                       </>
                     ) : (
-                      <>
-                        <Sparkles className="h-4 w-4" />
-                        Mit KI erkennen
-                      </>
+                      'Auto ausschneiden & einreichen'
                     )}
                   </button>
                 )}
@@ -445,71 +508,125 @@ export default function HomePage() {
                     {scanError}
                   </p>
                 )}
-
-                {hasScanned && (
-                  <form onSubmit={handleSaveCard} className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
-                    <p className="text-xs font-semibold uppercase tracking-wider text-amber-400">
-                      Ergebnis prüfen & speichern
-                    </p>
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <input
-                        type="text"
-                        required
-                        placeholder="Marke"
-                        value={brand}
-                        onChange={(e) => setBrand(e.target.value)}
-                        className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white outline-none focus:border-amber-500"
-                      />
-                      <input
-                        type="text"
-                        required
-                        placeholder="Modell"
-                        value={model}
-                        onChange={(e) => setModel(e.target.value)}
-                        className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white outline-none focus:border-amber-500"
-                      />
-                      <input
-                        type="text"
-                        placeholder="Baujahr"
-                        value={year}
-                        onChange={(e) => setYear(e.target.value)}
-                        className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white outline-none focus:border-amber-500"
-                      />
-                      <input
-                        type="text"
-                        placeholder="Karosserie"
-                        value={bodyType}
-                        onChange={(e) => setBodyType(e.target.value)}
-                        className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white outline-none focus:border-amber-500"
-                      />
-                    </div>
-                    <select
-                      value={rarity}
-                      onChange={(e) => setRarity(e.target.value as Rarity)}
-                      className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white outline-none focus:border-amber-500"
-                    >
-                      <option value="Common">Common</option>
-                      <option value="Rare">Rare</option>
-                      <option value="Epic">Epic</option>
-                      <option value="Legendary">Legendary</option>
-                    </select>
-                    <textarea
-                      rows={2}
-                      placeholder="Fun Fact / Notiz"
-                      value={funFact}
-                      onChange={(e) => setFunFact(e.target.value)}
-                      className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white outline-none focus:border-amber-500"
-                    />
-                    <button
-                      type="submit"
-                      disabled={saving}
-                      className="w-full rounded-xl bg-amber-500 py-2.5 text-sm font-bold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-50"
-                    >
-                      {saving ? 'Wird gespeichert...' : 'In Garage speichern'}
-                    </button>
-                  </form>
+                {scanSuccess && (
+                  <p className="rounded-xl bg-emerald-500/10 p-3 text-xs text-emerald-400">
+                    {scanSuccess}
+                  </p>
                 )}
               </>
+            )}
+          </div>
+        )}
+
+        {/* ADMIN PANEL (nur für Elias) */}
+        {activeTab === 'admin' && isAdmin && (
+          <div className="space-y-4">
+            <h2 className="text-base font-bold text-white">
+              Admin-Prüfung ({pendingCards.length} offen)
+            </h2>
+
+            {pendingCards.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-zinc-800 p-8 text-center">
+                <p className="text-sm text-zinc-400">Keine offenen Einsendungen.</p>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {pendingCards.map((card) => {
+                  const edit = adminEdits[card.id] ?? {
+                    brand: '',
+                    model: '',
+                    year: '',
+                    bodyType: '',
+                    rarity: 'Common' as Rarity,
+                    funFact: '',
+                  };
+                  return (
+                    <div
+                      key={card.id}
+                      className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900/80 p-4"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={card.image_url}
+                        alt="Eingereichtes Auto"
+                        className="aspect-[4/3] w-full rounded-xl object-cover"
+                      />
+                      <p className="text-xs text-zinc-400">
+                        Eingereicht von <strong>@{card.spotter_name}</strong>
+                      </p>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          placeholder="Marke (z.B. Porsche)"
+                          value={edit.brand}
+                          onChange={(e) => updateAdminField(card.id, 'brand', e.target.value)}
+                          className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-amber-500"
+                        />
+                        <input
+                          type="text"
+                          placeholder="Modell (z.B. 911 GT3)"
+                          value={edit.model}
+                          onChange={(e) => updateAdminField(card.id, 'model', e.target.value)}
+                          className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-amber-500"
+                        />
+                        <input
+                          type="text"
+                          placeholder="Baujahr"
+                          value={edit.year}
+                          onChange={(e) => updateAdminField(card.id, 'year', e.target.value)}
+                          className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-amber-500"
+                        />
+                        <input
+                          type="text"
+                          placeholder="Karosserie"
+                          value={edit.bodyType}
+                          onChange={(e) => updateAdminField(card.id, 'bodyType', e.target.value)}
+                          className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-amber-500"
+                        />
+                      </div>
+
+                      <select
+                        value={edit.rarity}
+                        onChange={(e) => updateAdminField(card.id, 'rarity', e.target.value)}
+                        className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-amber-500"
+                      >
+                        <option value="Common">Common</option>
+                        <option value="Rare">Rare</option>
+                        <option value="Epic">Epic</option>
+                        <option value="Legendary">Legendary</option>
+                      </select>
+
+                      <textarea
+                        rows={2}
+                        placeholder="Fun Fact / Beschreibung"
+                        value={edit.funFact}
+                        onChange={(e) => updateAdminField(card.id, 'funFact', e.target.value)}
+                        className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-amber-500"
+                      />
+
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleAdminDecision(card.id, 'approved')}
+                          className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 py-2.5 text-xs font-bold text-zinc-950"
+                        >
+                          <Check className="h-4 w-4" />
+                          Approven
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAdminDecision(card.id, 'rejected')}
+                          className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-red-500/20 py-2.5 text-xs font-bold text-red-400"
+                        >
+                          <X className="h-4 w-4" />
+                          Ablehnen
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
         )}
@@ -547,6 +664,24 @@ export default function HomePage() {
           <Warehouse className="h-5 w-5" />
           Garage
         </button>
+
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('admin')}
+            className={`relative flex flex-col items-center gap-1 text-xs ${
+              activeTab === 'admin' ? 'text-amber-400 font-semibold' : 'text-zinc-400'
+            }`}
+          >
+            <ShieldCheck className="h-5 w-5" />
+            Admin
+            {pendingCards.length > 0 && (
+              <span className="absolute -right-2 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
+                {pendingCards.length}
+              </span>
+            )}
+          </button>
+        )}
       </nav>
     </div>
   );

@@ -57,6 +57,18 @@ export function CarCardView({ card, isOwner, onDelete }: CarCardViewProps) {
           {card.rarity}
         </span>
 
+        {/* Status Badge (für pending / rejected) */}
+        {card.status === 'pending' && (
+          <span className="absolute left-3 top-10 rounded-full bg-amber-500/90 px-2.5 py-0.5 text-[11px] font-bold text-zinc-950">
+            Wird überprüft
+          </span>
+        )}
+        {card.status === 'rejected' && (
+          <span className="absolute left-3 top-10 rounded-full bg-red-500/90 px-2.5 py-0.5 text-[11px] font-bold text-white">
+            Abgelehnt
+          </span>
+        )}
+
         {/* Delete Button für eigene Karten */}
         {isOwner && onDelete && (
           <button
