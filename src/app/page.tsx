@@ -19,10 +19,9 @@ import type { User as SupabaseUser } from '@supabase/supabase-js';
 
 type Tab = 'explore' | 'scan' | 'garage' | 'admin';
 
-async function cropImageToBbox(
-  dataUrl: string,
-  bbox: [number, number, number, number] | null
-): Promise<Blob> {
+const VEHICLE_CLASSES = new Set(['car', 'truck', 'bus', 'motorcycle']);
+
+async function detectAndCropCar(dataUrl: string): Promise<Blob> {
   const img = new Image();
   img.src = dataUrl;
   await new Promise((resolve, reject) => {
@@ -30,19 +29,37 @@ async function cropImageToBbox(
     img.onerror = reject;
   });
 
+  let cropBox: [number, number, number, number] | null = null;
+
+  try {
+    await import('@tensorflow/tfjs');
+    const cocoSsd = await import('@tensorflow-models/coco-ssd');
+    const model = await cocoSsd.load();
+    const predictions = await model.detect(img);
+    const vehicle = predictions
+      .filter((p) => VEHICLE_CLASSES.has(p.class))
+      .sort((a, b) => b.score - a.score)[0];
+
+    if (vehicle) {
+      cropBox = vehicle.bbox; // [x, y, width, height] in Pixeln
+    }
+  } catch {
+    // Fallback: Originalbild verwenden, falls Modell nicht geladen werden konnte
+  }
+
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d')!;
 
-  if (!bbox) {
+  if (!cropBox) {
     canvas.width = img.width;
     canvas.height = img.height;
     ctx.drawImage(img, 0, 0);
   } else {
-    const [ymin, xmin, ymax, xmax] = bbox;
-    const sx = Math.max(0, (xmin / 1000) * img.width);
-    const sy = Math.max(0, (ymin / 1000) * img.height);
-    const sw = Math.max(50, ((xmax - xmin) / 1000) * img.width);
-    const sh = Math.max(50, ((ymax - ymin) / 1000) * img.height);
+    const [x, y, w, h] = cropBox;
+    const sx = Math.max(0, x);
+    const sy = Math.max(0, y);
+    const sw = Math.min(img.width - sx, Math.max(50, w));
+    const sh = Math.min(img.height - sy, Math.max(50, h));
 
     canvas.width = sw;
     canvas.height = sh;
@@ -172,19 +189,10 @@ export default function HomePage() {
     setScanSuccess('');
 
     try {
-      // 1. Auto-Bounding-Box über API erkennen
-      const res = await fetch('/api/identify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageBase64: imagePreview }),
-      });
-      const data = await res.json();
-      const bbox = data?.bbox ?? null;
+      // 1. Open-Source TensorFlow.js KI erkennt das Auto & schneidet es zu
+      const croppedBlob = await detectAndCropCar(imagePreview);
 
-      // 2. Bild im Browser auf das Auto zuschneiden
-      const croppedBlob = await cropImageToBbox(imagePreview, bbox);
-
-      // 3. Zugeschnittenes Bild in Supabase Storage hochladen
+      // 2. Zugeschnittenes Bild in Supabase Storage hochladen
       const filePath = `${user.id}/${Date.now()}.jpg`;
       const { error: uploadError } = await supabase.storage
         .from('car-images')
@@ -205,7 +213,7 @@ export default function HomePage() {
         user.email?.split('@')[0] ||
         'Spotter';
 
-      // 4. Mit Status "pending" (Wird überprüft) speichern
+      // 3. Mit Status "pending" (Wird überprüft) speichern
       const { error: insertError } = await supabase.from('car_cards').insert({
         user_id: user.id,
         spotter_name: displayName,
@@ -281,16 +289,16 @@ export default function HomePage() {
   );
 
   return (
-    <div className="mx-auto flex min-h-dvh max-w-md flex-col bg-zinc-950 pb-24">
+    <div className="mx-auto flex min-h-dvh max-w-md flex-col bg-black pb-24 text-white">
       {/* Header */}
-      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-zinc-800/80 bg-zinc-950/85 px-4 py-3.5 backdrop-blur-lg">
+      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-zinc-800 bg-black/90 px-4 py-3.5 backdrop-blur-lg">
         <div className="flex items-center gap-2">
-          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-amber-500 to-red-500 text-sm font-black text-zinc-950">
+          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-white text-sm font-black text-black">
             C
           </span>
           <h1 className="text-lg font-bold tracking-tight text-white">CarDex</h1>
           {isAdmin && (
-            <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-400">
+            <span className="rounded-full border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[10px] font-bold text-white">
               ADMIN
             </span>
           )}
@@ -299,7 +307,7 @@ export default function HomePage() {
           <button
             type="button"
             onClick={handleLogout}
-            className="inline-flex items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-900 px-3 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
+            className="inline-flex items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-950 px-3 py-1 text-xs text-zinc-300 hover:bg-zinc-900"
           >
             <LogOut className="h-3.5 w-3.5" />
             Abmelden
@@ -308,7 +316,7 @@ export default function HomePage() {
           <button
             type="button"
             onClick={() => setActiveTab('garage')}
-            className="inline-flex items-center gap-1.5 rounded-full bg-amber-500 px-3 py-1 text-xs font-semibold text-zinc-950"
+            className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1 text-xs font-semibold text-black"
           >
             <User className="h-3.5 w-3.5" />
             Login
@@ -319,10 +327,10 @@ export default function HomePage() {
       {/* Main Content */}
       <main className="flex-1 px-4 pt-4">
         {user && showPwaHint && (
-          <div className="mb-4 flex items-start justify-between gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-200">
+          <div className="mb-4 flex items-start justify-between gap-3 rounded-2xl border border-zinc-800 bg-zinc-950 p-3.5 text-xs text-zinc-300">
             <div>
-              <p className="font-bold text-amber-400">Als iPhone-App nutzen</p>
-              <p className="mt-0.5 leading-relaxed text-zinc-300">
+              <p className="font-bold text-white">Als iPhone-App nutzen</p>
+              <p className="mt-0.5 leading-relaxed text-zinc-400">
                 Tippe in Safari auf <strong>Teilen</strong> (Quadrat mit Pfeil) und dann auf{' '}
                 <strong>Zum Home-Bildschirm</strong>, um CarDex als Vollbild-App zu öffnen.
               </p>
@@ -330,7 +338,7 @@ export default function HomePage() {
             <button
               type="button"
               onClick={() => setShowPwaHint(false)}
-              className="shrink-0 rounded-lg px-2 py-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+              className="shrink-0 rounded-lg px-2 py-1 text-zinc-400 hover:bg-zinc-900 hover:text-white"
               aria-label="Hinweis schließen"
             >
               ✕
@@ -342,7 +350,7 @@ export default function HomePage() {
         {(activeTab === 'explore' || activeTab === 'garage') && (
           <div className="space-y-4">
             {activeTab === 'garage' && !user ? (
-              <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5">
+              <div className="rounded-2xl border border-zinc-800 bg-zinc-950 p-5">
                 <h2 className="text-lg font-bold text-white">
                   {authMode === 'login' ? 'Anmelden' : 'Account erstellen'}
                 </h2>
@@ -357,7 +365,7 @@ export default function HomePage() {
                     placeholder="Spotter-Name (z.B. Elias)"
                     value={spotterName}
                     onChange={(e) => setSpotterName(e.target.value)}
-                    className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white outline-none focus:border-amber-500"
+                    className="w-full rounded-xl border border-zinc-800 bg-black px-3.5 py-2.5 text-sm text-white outline-none focus:border-white"
                   />
                   <input
                     type="password"
@@ -365,13 +373,13 @@ export default function HomePage() {
                     placeholder="Passwort (min. 6 Zeichen)"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white outline-none focus:border-amber-500"
+                    className="w-full rounded-xl border border-zinc-800 bg-black px-3.5 py-2.5 text-sm text-white outline-none focus:border-white"
                   />
-                  {authError && <p className="text-xs text-red-400">{authError}</p>}
+                  {authError && <p className="text-xs text-zinc-300">{authError}</p>}
                   <button
                     type="submit"
                     disabled={authLoading}
-                    className="w-full rounded-xl bg-amber-500 py-2.5 text-sm font-bold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-50"
+                    className="w-full rounded-xl bg-white py-2.5 text-sm font-bold text-black transition hover:bg-zinc-200 disabled:opacity-50"
                   >
                     {authLoading
                       ? 'Lädt...'
@@ -400,7 +408,7 @@ export default function HomePage() {
                   <select
                     value={rarityFilter}
                     onChange={(e) => setRarityFilter(e.target.value as Rarity | 'All')}
-                    className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-300 outline-none"
+                    className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-xs text-zinc-300 outline-none"
                   >
                     <option value="All">Alle Seltenheiten</option>
                     <option value="Common">Common</option>
@@ -412,7 +420,7 @@ export default function HomePage() {
 
                 {loadingCards ? (
                   <div className="flex justify-center py-16">
-                    <Loader2 className="h-6 w-6 animate-spin text-amber-500" />
+                    <Loader2 className="h-6 w-6 animate-spin text-white" />
                   </div>
                 ) : displayedCards.length === 0 ? (
                   <div className="rounded-2xl border border-dashed border-zinc-800 p-8 text-center">
@@ -443,21 +451,21 @@ export default function HomePage() {
             <h2 className="text-base font-bold text-white">Auto spotten</h2>
 
             {!user ? (
-              <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 text-center">
+              <div className="rounded-2xl border border-zinc-800 bg-zinc-950 p-5 text-center">
                 <p className="text-sm text-zinc-300">
                   Bitte melde dich zuerst an, um Autos zu spotten.
                 </p>
                 <button
                   type="button"
                   onClick={() => setActiveTab('garage')}
-                  className="mt-3 rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-zinc-950"
+                  className="mt-3 rounded-xl bg-white px-4 py-2 text-xs font-bold text-black"
                 >
                   Zum Login
                 </button>
               </div>
             ) : (
               <>
-                <label className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-zinc-700 bg-zinc-900/50 p-6 text-center transition hover:border-amber-500/70">
+                <label className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-zinc-700 bg-zinc-950 p-6 text-center transition hover:border-white">
                   {imagePreview ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
@@ -467,12 +475,12 @@ export default function HomePage() {
                     />
                   ) : (
                     <>
-                      <Upload className="mb-2 h-8 w-8 text-amber-500" />
+                      <Upload className="mb-2 h-8 w-8 text-white" />
                       <span className="text-sm font-medium text-white">
                         Foto aufnehmen oder auswählen
                       </span>
                       <span className="mt-1 text-xs text-zinc-400">
-                        Das Auto wird automatisch erkannt & ausgeschnitten
+                        Open-Source KI erkennt & schneidet das Auto automatisch aus
                       </span>
                     </>
                   )}
@@ -490,12 +498,12 @@ export default function HomePage() {
                     type="button"
                     onClick={handleCropAndSubmit}
                     disabled={submitting}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 py-3 text-sm font-bold text-zinc-950 disabled:opacity-50"
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-white py-3 text-sm font-bold text-black disabled:opacity-50"
                   >
                     {submitting ? (
                       <>
                         <Loader2 className="h-4 w-4 animate-spin" />
-                        Auto wird ausgeschnitten & hochgeladen...
+                        KI schneidet Auto aus & lädt hoch...
                       </>
                     ) : (
                       'Auto ausschneiden & einreichen'
@@ -504,12 +512,12 @@ export default function HomePage() {
                 )}
 
                 {scanError && (
-                  <p className="rounded-xl bg-red-500/10 p-3 text-xs text-red-400">
+                  <p className="rounded-xl border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-300">
                     {scanError}
                   </p>
                 )}
                 {scanSuccess && (
-                  <p className="rounded-xl bg-emerald-500/10 p-3 text-xs text-emerald-400">
+                  <p className="rounded-xl border border-white/30 bg-zinc-950 p-3 text-xs text-white">
                     {scanSuccess}
                   </p>
                 )}
@@ -543,7 +551,7 @@ export default function HomePage() {
                   return (
                     <div
                       key={card.id}
-                      className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900/80 p-4"
+                      className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-950 p-4"
                     >
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img
@@ -561,35 +569,35 @@ export default function HomePage() {
                           placeholder="Marke (z.B. Porsche)"
                           value={edit.brand}
                           onChange={(e) => updateAdminField(card.id, 'brand', e.target.value)}
-                          className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-amber-500"
+                          className="rounded-xl border border-zinc-800 bg-black px-3 py-2 text-xs text-white outline-none focus:border-white"
                         />
                         <input
                           type="text"
                           placeholder="Modell (z.B. 911 GT3)"
                           value={edit.model}
                           onChange={(e) => updateAdminField(card.id, 'model', e.target.value)}
-                          className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-amber-500"
+                          className="rounded-xl border border-zinc-800 bg-black px-3 py-2 text-xs text-white outline-none focus:border-white"
                         />
                         <input
                           type="text"
                           placeholder="Baujahr"
                           value={edit.year}
                           onChange={(e) => updateAdminField(card.id, 'year', e.target.value)}
-                          className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-amber-500"
+                          className="rounded-xl border border-zinc-800 bg-black px-3 py-2 text-xs text-white outline-none focus:border-white"
                         />
                         <input
                           type="text"
                           placeholder="Karosserie"
                           value={edit.bodyType}
                           onChange={(e) => updateAdminField(card.id, 'bodyType', e.target.value)}
-                          className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-amber-500"
+                          className="rounded-xl border border-zinc-800 bg-black px-3 py-2 text-xs text-white outline-none focus:border-white"
                         />
                       </div>
 
                       <select
                         value={edit.rarity}
                         onChange={(e) => updateAdminField(card.id, 'rarity', e.target.value)}
-                        className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-amber-500"
+                        className="w-full rounded-xl border border-zinc-800 bg-black px-3 py-2 text-xs text-white outline-none focus:border-white"
                       >
                         <option value="Common">Common</option>
                         <option value="Rare">Rare</option>
@@ -602,14 +610,14 @@ export default function HomePage() {
                         placeholder="Fun Fact / Beschreibung"
                         value={edit.funFact}
                         onChange={(e) => updateAdminField(card.id, 'funFact', e.target.value)}
-                        className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-amber-500"
+                        className="w-full rounded-xl border border-zinc-800 bg-black px-3 py-2 text-xs text-white outline-none focus:border-white"
                       />
 
                       <div className="flex gap-2">
                         <button
                           type="button"
                           onClick={() => handleAdminDecision(card.id, 'approved')}
-                          className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 py-2.5 text-xs font-bold text-zinc-950"
+                          className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-white py-2.5 text-xs font-bold text-black"
                         >
                           <Check className="h-4 w-4" />
                           Approven
@@ -617,7 +625,7 @@ export default function HomePage() {
                         <button
                           type="button"
                           onClick={() => handleAdminDecision(card.id, 'rejected')}
-                          className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-red-500/20 py-2.5 text-xs font-bold text-red-400"
+                          className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-black py-2.5 text-xs font-bold text-zinc-300"
                         >
                           <X className="h-4 w-4" />
                           Ablehnen
@@ -632,13 +640,13 @@ export default function HomePage() {
         )}
       </main>
 
-      {/* Bottom Navigation (iPhone App-Stil) */}
-      <nav className="fixed bottom-0 left-1/2 z-40 flex w-full max-w-md -translate-x-1/2 items-center justify-around border-t border-zinc-800 bg-zinc-950/90 px-4 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] backdrop-blur-lg">
+      {/* Bottom Navigation (iPhone App-Stil, Schwarz-Weiß) */}
+      <nav className="fixed bottom-0 left-1/2 z-40 flex w-full max-w-md -translate-x-1/2 items-center justify-around border-t border-zinc-800 bg-black/95 px-4 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] backdrop-blur-lg">
         <button
           type="button"
           onClick={() => setActiveTab('explore')}
           className={`flex flex-col items-center gap-1 text-xs ${
-            activeTab === 'explore' ? 'text-amber-400 font-semibold' : 'text-zinc-400'
+            activeTab === 'explore' ? 'text-white font-semibold' : 'text-zinc-500'
           }`}
         >
           <Compass className="h-5 w-5" />
@@ -648,7 +656,7 @@ export default function HomePage() {
         <button
           type="button"
           onClick={() => setActiveTab('scan')}
-          className="flex -translate-y-3 flex-col items-center justify-center rounded-full bg-gradient-to-br from-amber-500 to-red-500 p-3.5 text-zinc-950 shadow-lg shadow-amber-500/25"
+          className="flex -translate-y-3 flex-col items-center justify-center rounded-full bg-white p-3.5 text-black shadow-lg shadow-white/10"
           aria-label="Auto spotten"
         >
           <Camera className="h-6 w-6" />
@@ -658,7 +666,7 @@ export default function HomePage() {
           type="button"
           onClick={() => setActiveTab('garage')}
           className={`flex flex-col items-center gap-1 text-xs ${
-            activeTab === 'garage' ? 'text-amber-400 font-semibold' : 'text-zinc-400'
+            activeTab === 'garage' ? 'text-white font-semibold' : 'text-zinc-500'
           }`}
         >
           <Warehouse className="h-5 w-5" />
@@ -670,13 +678,13 @@ export default function HomePage() {
             type="button"
             onClick={() => setActiveTab('admin')}
             className={`relative flex flex-col items-center gap-1 text-xs ${
-              activeTab === 'admin' ? 'text-amber-400 font-semibold' : 'text-zinc-400'
+              activeTab === 'admin' ? 'text-white font-semibold' : 'text-zinc-500'
             }`}
           >
             <ShieldCheck className="h-5 w-5" />
             Admin
             {pendingCards.length > 0 && (
-              <span className="absolute -right-2 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
+              <span className="absolute -right-2 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-white px-1 text-[10px] font-bold text-black">
                 {pendingCards.length}
               </span>
             )}
