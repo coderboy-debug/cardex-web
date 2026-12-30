@@ -93,6 +93,7 @@ export default function HomePage() {
   const [cards, setCards] = useState<CarCard[]>([]);
   const [loadingCards, setLoadingCards] = useState(true);
   const [rarityFilter, setRarityFilter] = useState<Rarity | 'All'>('All');
+  const [sortBy, setSortBy] = useState<'newest' | 'likes'>('newest');
 
   // Auth State
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
@@ -337,6 +338,13 @@ export default function HomePage() {
     }
   }
 
+  async function handleLikeCard(card: CarCard) {
+    await supabase
+      .from('car_cards')
+      .update({ likes_count: (card.likes_count ?? 0) + 1 })
+      .eq('id', card.id);
+  }
+
   function updateAdminField(id: string, field: string, value: string) {
     setAdminEdits((prev) => {
       const current = prev[id] ?? {
@@ -439,9 +447,13 @@ export default function HomePage() {
   const myCards = cards.filter((c) => c.user_id === user?.id);
   const pendingCards = cards.filter((c) => c.status === 'pending');
 
-  const displayedCards = (activeTab === 'garage' ? myCards : approvedCards).filter(
-    (c) => rarityFilter === 'All' || c.rarity === rarityFilter
-  );
+  const displayedCards = (activeTab === 'garage' ? myCards : approvedCards)
+    .filter((c) => rarityFilter === 'All' || c.rarity === rarityFilter)
+    .sort((a, b) =>
+      sortBy === 'likes'
+        ? (b.likes_count ?? 0) - (a.likes_count ?? 0)
+        : new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    );
 
   return (
     <div className="mx-auto flex min-h-dvh max-w-md flex-col bg-black pb-28 text-white">
@@ -542,21 +554,33 @@ export default function HomePage() {
               </div>
             ) : (
               <>
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <h2 className="text-base font-bold text-white">
                     {activeTab === 'explore' ? 'Community-Feed' : `Meine Garage (${myCards.length})`}
                   </h2>
-                  <select
-                    value={rarityFilter}
-                    onChange={(e) => setRarityFilter(e.target.value as Rarity | 'All')}
-                    className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-xs text-zinc-300 outline-none"
-                  >
-                    <option value="All">Alle Seltenheiten</option>
-                    <option value="Common">Common</option>
-                    <option value="Rare">Rare</option>
-                    <option value="Epic">Epic</option>
-                    <option value="Legendary">Legendary</option>
-                  </select>
+                  <div className="flex items-center gap-1.5">
+                    {activeTab === 'explore' && (
+                      <select
+                        value={sortBy}
+                        onChange={(e) => setSortBy(e.target.value as 'newest' | 'likes')}
+                        className="rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-xs text-zinc-300 outline-none"
+                      >
+                        <option value="newest">Neueste</option>
+                        <option value="likes">Beliebteste</option>
+                      </select>
+                    )}
+                    <select
+                      value={rarityFilter}
+                      onChange={(e) => setRarityFilter(e.target.value as Rarity | 'All')}
+                      className="rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-xs text-zinc-300 outline-none"
+                    >
+                      <option value="All">Alle</option>
+                      <option value="Common">Common</option>
+                      <option value="Rare">Rare</option>
+                      <option value="Epic">Epic</option>
+                      <option value="Legendary">Legendary</option>
+                    </select>
+                  </div>
                 </div>
 
                 {loadingCards ? (
@@ -577,6 +601,7 @@ export default function HomePage() {
                         card={card}
                         isOwner={user?.id === card.user_id || isAdmin}
                         onDelete={handleDeleteCard}
+                        onLike={handleLikeCard}
                       />
                     ))}
                   </div>
